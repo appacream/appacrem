@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { supabase } from '../../config/supabase';
-import { Boxes, PackageCheck, Contact2, Plus, Minus, Search, AlertCircle, CheckCircle, Edit, Trash2, History, Upload, Download, FileText } from 'lucide-react';
+import { 
+  Boxes, PackageCheck, Contact2, Plus, Minus, Search, AlertCircle, 
+  CheckCircle, Edit, Trash2, History, Upload, Download, Layers, ChevronDown, ChevronUp 
+} from 'lucide-react';
 
 export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
   const getSubViewFromTab = (tab) => {
@@ -13,11 +16,16 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
   const [searchTerm, setSearchTerm] = useState('');
   const [userEmail, setUserEmail] = useState('');
 
-  // Listados
+  // Listados principales
   const [insumos, setInsumos] = useState([]);
   const [productos, setProductos] = useState([]);
   const [proveedores, setProveedores] = useState([]);
   
+  // Lotes (Sub-partidas FEFO)
+  const [insumoLots, setInsumoLots] = useState([]);
+  const [productLots, setProductLots] = useState([]);
+  const [expandedItems, setExpandedItems] = useState({}); // { id: boolean }
+
   // Kardex
   const [insumosMovements, setInsumosMovements] = useState([]);
   const [productsMovements, setProductsMovements] = useState([]);
@@ -48,6 +56,10 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
     getUser();
   }, []);
 
+  const toggleExpand = (id) => {
+    setExpandedItems(prev => ({ ...prev, [id]: !prev[id] }));
+  };
+
   const fetchSubViewData = async () => {
     try {
       setLoading(true);
@@ -63,14 +75,23 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
           .order('name', { ascending: true });
         if (rawErr) throw rawErr;
 
+        // Cargar lotes ordenados por fecha de caducidad más próxima (FEFO)
+        const { data: lotsData, error: lotsErr } = await supabase
+          .from('raw_material_lots')
+          .select('*')
+          .gt('quantity', 0)
+          .order('expiry_date', { ascending: true, nullsFirst: false });
+        if (lotsErr) throw lotsErr;
+
         const { data: movData, error: movErr } = await supabase
           .from('inventory_movements')
           .select('*, raw_materials(name)')
           .order('created_at', { ascending: false })
-          .limit(50);
+          .limit(60);
         if (movErr) throw movErr;
 
         setInsumos(rawData || []);
+        setInsumoLots(lotsData || []);
         setInsumosMovements(movData || []);
       } else if (activeSubView === 'productos') {
         const { data: prodData, error: prodErr } = await supabase
@@ -79,14 +100,23 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
           .order('name', { ascending: true });
         if (prodErr) throw prodErr;
 
+        // Cargar lotes de productos ordenados por FEFO
+        const { data: pLotsData, error: pLotsErr } = await supabase
+          .from('finished_product_lots')
+          .select('*')
+          .gt('quantity', 0)
+          .order('expiry_date', { ascending: true, nullsFirst: false });
+        if (pLotsErr) throw pLotsErr;
+
         const { data: movData, error: movErr } = await supabase
           .from('finished_products_movements')
           .select('*, finished_products(name)')
           .order('created_at', { ascending: false })
-          .limit(50);
+          .limit(60);
         if (movErr) throw movErr;
 
         setProductos(prodData || []);
+        setProductLots(pLotsData || []);
         setProductsMovements(movData || []);
       }
     } catch (err) {
@@ -105,42 +135,105 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
     setFormType(type);
     setErrorMsg(null);
     setSuccessMsg(null);
+    const today = new Date().toISOString().split('T')[0];
 
     if (type === 'insumo') {
-      setFormData({ name: '', category: 'materia prima', stock: 0, unit: 'litros', min_stock: 10, supplier_id: '', unit_price: 0, document_number: 'INV-INICIAL', lot_number: 'LOTE-001', purchase_date: new Date().toISOString().split('T')[0], expiry_date: '' });
+      setFormData({ 
+        name: '', category: 'materia prima', stock: 0, unit: 'litros', 
+        min_stock: 10, supplier_id: '', unit_price: 0, document_number: 'INV-INICIAL', 
+        lot_number: `LOTE-${Math.floor(100 + Math.random() * 900)}`, 
+        purchase_date: today, expiry_date: '', notes: 'Registro inicial de catálogo' 
+      });
+    } else if (type === 'editar_insumo' && extraData) {
+      setFormData({ ...extraData, notes: '' });
     } else if (type === 'producto') {
-      setFormData({ name: '', description: '', stock: 0, unit: 'unidades', price: 0.00, document_number: 'PROD-INICIAL', lot_number: 'LOTE-PROD-01' });
+      setFormData({ 
+        name: '', description: '', stock: 0, unit: 'unidades', price: 0.00, min_stock: 10,
+        lot_number: `LPROD-${Math.floor(100 + Math.random() * 900)}`, 
+        expiry_date: '', notes: 'Alta inicial de producto terminado' 
+      });
+    } else if (type === 'editar_producto' && extraData) {
+      setFormData({ ...extraData, notes: '' });
     } else if (type === 'proveedor') {
-      setFormData({ code: '', name: '', business_name: '', provider_type: 'Insumos', city: 'Cochabamba', phone: '', email: '', contact_person: '', rating: 'Bueno', senasag_status: 'Vigente' });
+      setFormData({ 
+        code: '', name: '', business_name: '', provider_type: 'Insumos', 
+        city: 'Cochabamba', phone: '', email: '', contact_person: '', 
+        rating: 'Bueno', senasag_status: 'Vigente' 
+      });
     } else if (type === 'editar_proveedor' && extraData) {
       setFormData({ ...extraData });
     } else if (type === 'movimiento_insumo' && extraData) {
+      const itemLots = insumoLots.filter(l => l.raw_material_id === extraData.id);
+      const firstFefoLot = itemLots.length > 0 ? itemLots[0].lot_code : '';
+
       setFormData({
         raw_material_id: extraData.id,
         raw_material_name: extraData.name,
         movement_type: 'EGRESO',
         document_number: 'OP-0001',
-        lot_number: '',
+        lot_number: firstFefoLot, // Sugiere automáticamente el lote más próximo a caducar (FEFO)
         quantity: 1,
         unit: extraData.unit,
-        unit_price: 0,
-        current_stock: extraData.stock
+        unit_price: extraData.unit_price || 0,
+        purchase_date: today,
+        expiry_date: '',
+        notes: '',
+        current_stock: extraData.stock,
+        available_lots: itemLots
       });
     } else if (type === 'movimiento_producto' && extraData) {
+      const pLots = productLots.filter(l => l.finished_product_id === extraData.id);
+      const firstFefoLot = pLots.length > 0 ? pLots[0].lot_code : `LPROD-${Math.floor(100 + Math.random() * 900)}`;
+
       setFormData({
         finished_product_id: extraData.id,
         finished_product_name: extraData.name,
         movement_type: 'SALIDA_VENTA',
-        lot_number: 'LOTE-01',
+        lot_number: firstFefoLot,
         quantity: 1,
         unit: extraData.unit,
         unit_price: extraData.price,
+        expiry_date: '',
         destination: 'Cliente / Tienda',
-        status: 'Disponible',
-        current_stock: extraData.stock
+        status: 'Vendido',
+        notes: '',
+        current_stock: extraData.stock,
+        available_lots: pLots
       });
     }
     setShowModal(true);
+  };
+
+  // Lógica FEFO: Descontar cantidad empezando por los lotes que caducan primero
+  const deductLotsFEFO = async (tableName, foreignKeyCol, parentId, qtyToDeduct, preferredLotCode = '') => {
+    const { data: lots } = await supabase
+      .from(tableName)
+      .select('*')
+      .eq(foreignKeyCol, parentId)
+      .gt('quantity', 0)
+      .order('expiry_date', { ascending: true, nullsFirst: false });
+
+    if (!lots || lots.length === 0) return;
+
+    // Si el usuario eligió un lote específico, lo ponemos primero en la cola de descuento
+    let orderedLots = [...lots];
+    if (preferredLotCode) {
+      const idx = orderedLots.findIndex(l => l.lot_code === preferredLotCode);
+      if (idx > 0) {
+        const [selected] = orderedLots.splice(idx, 1);
+        orderedLots.unshift(selected);
+      }
+    }
+
+    let remaining = qtyToDeduct;
+    for (const lot of orderedLots) {
+      if (remaining <= 0) break;
+      const deduct = Math.min(lot.quantity, remaining);
+      const newLotQty = lot.quantity - deduct;
+      remaining -= deduct;
+
+      await supabase.from(tableName).update({ quantity: newLotQty }).eq('id', lot.id);
+    }
   };
 
   const handleSaveItem = async (e) => {
@@ -149,6 +242,7 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
     setSuccessMsg(null);
 
     try {
+      // 1. CREAR NUEVO INSUMO
       if (formType === 'insumo') {
         const initialStock = parseFloat(formData.stock || 0);
         const unitPrice = parseFloat(formData.unit_price || 0);
@@ -159,6 +253,7 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
           stock: initialStock,
           unit: formData.unit,
           min_stock: parseFloat(formData.min_stock || 10),
+          unit_price: unitPrice,
           supplier_id: formData.supplier_id || null,
           purchase_date: formData.purchase_date || null,
           expiry_date: formData.expiry_date || null
@@ -167,6 +262,17 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
         if (rawErr) throw rawErr;
 
         if (newRaw && initialStock > 0) {
+          // Crear el primer lote
+          await supabase.from('raw_material_lots').insert([{
+            raw_material_id: newRaw.id,
+            lot_code: formData.lot_number || 'LOTE-001',
+            quantity: initialStock,
+            unit_price: unitPrice,
+            purchase_date: formData.purchase_date || null,
+            expiry_date: formData.expiry_date || null
+          }]);
+
+          // Registrar en Kardex
           await supabase.from('inventory_movements').insert([{
             movement_type: 'INGRESO',
             document_number: formData.document_number || 'INV-INICIAL',
@@ -176,44 +282,43 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
             unit: formData.unit,
             unit_price: unitPrice,
             total_price: initialStock * unitPrice,
+            notes: formData.notes || 'Alta inicial en inventario',
             user_email: userEmail || 'sistema'
           }]);
         }
-      } else if (formType === 'producto') {
-        const initialStock = parseFloat(formData.stock || 0);
-        const price = parseFloat(formData.price || 0);
-
-        const { data: newProd, error: prodErr } = await supabase.from('finished_products').insert([{
+      } 
+      
+      // 2. EDITAR INSUMO EXISTENTE (CON AUDITORÍA)
+      else if (formType === 'editar_insumo') {
+        const newPrice = parseFloat(formData.unit_price || 0);
+        const { error } = await supabase.from('raw_materials').update({
           name: formData.name,
-          description: formData.description,
-          stock: initialStock,
+          category: formData.category,
           unit: formData.unit,
-          price: price
-        }]).select().single();
-
-        if (prodErr) throw prodErr;
-
-        if (newProd && initialStock > 0) {
-          await supabase.from('finished_products_movements').insert([{
-            movement_type: 'INGRESO_PRODUCCION',
-            finished_product_id: newProd.id,
-            lot_number: formData.lot_number || 'LOTE-PROD-01',
-            quantity: initialStock,
-            unit: formData.unit,
-            unit_price: price,
-            total_price: initialStock * price,
-            destination: 'Inventario Inicial',
-            status: 'Disponible',
-            user_email: userEmail || 'sistema'
-          }]);
-        }
-      } else if (formType === 'proveedor') {
-        const { error } = await supabase.from('suppliers').insert([formData]);
+          min_stock: parseFloat(formData.min_stock || 10),
+          unit_price: newPrice,
+          supplier_id: formData.supplier_id || null,
+          expiry_date: formData.expiry_date || null
+        }).eq('id', formData.id);
         if (error) throw error;
-      } else if (formType === 'editar_proveedor') {
-        const { error } = await supabase.from('suppliers').update(formData).eq('id', formData.id);
-        if (error) throw error;
-      } else if (formType === 'movimiento_insumo') {
+
+        // Registrar auditoría de modificación en Kardex
+        await supabase.from('inventory_movements').insert([{
+          movement_type: 'INGRESO',
+          document_number: 'MOD-FICHA',
+          raw_material_id: formData.id,
+          lot_number: '-',
+          quantity: 0,
+          unit: formData.unit,
+          unit_price: newPrice,
+          total_price: 0,
+          notes: `Modificación de ficha (${formData.name}). ${formData.notes || ''}`,
+          user_email: userEmail || 'sistema'
+        }]);
+      }
+
+      // 3. MOVIMIENTO DE INSUMO (INGRESO NUEVO LOTE O EGRESO FEFO)
+      else if (formType === 'movimiento_insumo') {
         const qty = parseFloat(formData.quantity);
         const unitPrice = parseFloat(formData.unit_price || 0);
         const totalPrice = qty * unitPrice;
@@ -223,47 +328,178 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
           throw new Error('La cantidad a retirar supera el stock actual disponible.');
         }
 
-        await supabase.from('inventory_movements').insert([{
+        const lotCode = formData.lot_number || `LOTE-${Math.floor(100 + Math.random() * 900)}`;
+
+        // Insertar en Kardex
+        const { error: movErr } = await supabase.from('inventory_movements').insert([{
           movement_type: formData.movement_type,
           document_number: formData.document_number,
           raw_material_id: formData.raw_material_id,
-          lot_number: formData.lot_number,
+          lot_number: lotCode,
           quantity: qty,
           unit: formData.unit,
           unit_price: unitPrice,
           total_price: totalPrice,
+          notes: formData.notes,
           user_email: userEmail || 'sistema'
         }]);
+        if (movErr) throw movErr;
 
-        const newStock = isEgreso ? formData.current_stock - qty : formData.current_stock + qty;
-        await supabase.from('raw_materials').update({ stock: newStock }).eq('id', formData.raw_material_id);
-      } else if (formType === 'movimiento_producto') {
+        if (isEgreso) {
+          // Descontar de los lotes por FEFO
+          await deductLotsFEFO('raw_material_lots', 'raw_material_id', formData.raw_material_id, qty, formData.lot_number);
+          const newStock = formData.current_stock - qty;
+          await supabase.from('raw_materials').update({ stock: newStock }).eq('id', formData.raw_material_id);
+        } else {
+          // INGRESO: Crear nuevo lote diferencial y actualizar precio global al más reciente
+          await supabase.from('raw_material_lots').insert([{
+            raw_material_id: formData.raw_material_id,
+            lot_code: lotCode,
+            quantity: qty,
+            unit_price: unitPrice,
+            purchase_date: formData.purchase_date || new Date().toISOString().split('T')[0],
+            expiry_date: formData.expiry_date || null
+          }]);
+
+          const newStock = formData.current_stock + qty;
+          const updatePayload = { stock: newStock };
+          if (unitPrice > 0) updatePayload.unit_price = unitPrice; // Actualiza al precio más actual
+          if (formData.expiry_date) updatePayload.expiry_date = formData.expiry_date;
+
+          await supabase.from('raw_materials').update(updatePayload).eq('id', formData.raw_material_id);
+        }
+      }
+
+      // 4. CREAR PRODUCTO TERMINADO
+      else if (formType === 'producto') {
+        const initialStock = parseFloat(formData.stock || 0);
+        const price = parseFloat(formData.price || 0);
+
+        const { data: newProd, error: prodErr } = await supabase.from('finished_products').insert([{
+          name: formData.name,
+          description: formData.description,
+          stock: initialStock,
+          unit: formData.unit,
+          min_stock: parseFloat(formData.min_stock || 10),
+          price: price,
+          expiry_date: formData.expiry_date || null
+        }]).select().single();
+
+        if (prodErr) throw prodErr;
+
+        if (newProd && initialStock > 0) {
+          const lotCode = formData.lot_number || 'LPROD-001';
+          await supabase.from('finished_product_lots').insert([{
+            finished_product_id: newProd.id,
+            lot_code: lotCode,
+            quantity: initialStock,
+            unit_price: price,
+            expiry_date: formData.expiry_date || null,
+            status: 'Disponible'
+          }]);
+
+          await supabase.from('finished_products_movements').insert([{
+            movement_type: 'INGRESO_PRODUCCION',
+            finished_product_id: newProd.id,
+            lot_number: lotCode,
+            quantity: initialStock,
+            unit: formData.unit,
+            unit_price: price,
+            total_price: initialStock * price,
+            destination: 'Inventario Inicial',
+            status: 'Disponible',
+            notes: formData.notes || 'Registro inicial',
+            user_email: userEmail || 'sistema'
+          }]);
+        }
+      }
+
+      // 5. EDITAR PRODUCTO TERMINADO
+      else if (formType === 'editar_producto') {
+        const newPrice = parseFloat(formData.price || 0);
+        const { error } = await supabase.from('finished_products').update({
+          name: formData.name,
+          description: formData.description,
+          unit: formData.unit,
+          min_stock: parseFloat(formData.min_stock || 10),
+          price: newPrice,
+          expiry_date: formData.expiry_date || null
+        }).eq('id', formData.id);
+        if (error) throw error;
+
+        await supabase.from('finished_products_movements').insert([{
+          movement_type: 'AJUSTE',
+          finished_product_id: formData.id,
+          lot_number: '-',
+          quantity: 0,
+          unit: formData.unit,
+          unit_price: newPrice,
+          total_price: 0,
+          destination: 'Actualización Ficha',
+          status: 'Disponible',
+          notes: `Modificación de producto (${formData.name}). ${formData.notes || ''}`,
+          user_email: userEmail || 'sistema'
+        }]);
+      }
+
+      // 6. MOVIMIENTO DE PRODUCTO TERMINADO (INGRESO PRODUCCIÓN O SALIDA VENTA)
+      else if (formType === 'movimiento_producto') {
         const qty = parseFloat(formData.quantity);
         const unitPrice = parseFloat(formData.unit_price || 0);
         const totalPrice = qty * unitPrice;
+        const isIngreso = formData.movement_type === 'INGRESO_PRODUCCION';
 
-        if (qty > formData.current_stock) {
+        if (!isIngreso && qty > formData.current_stock) {
           throw new Error('La cantidad excede el stock disponible del producto.');
         }
+
+        const lotCode = formData.lot_number || `LPROD-${Math.floor(100 + Math.random() * 900)}`;
 
         await supabase.from('finished_products_movements').insert([{
           movement_type: formData.movement_type,
           finished_product_id: formData.finished_product_id,
-          lot_number: formData.lot_number,
+          lot_number: lotCode,
           quantity: qty,
           unit: formData.unit,
           unit_price: unitPrice,
           total_price: totalPrice,
-          destination: formData.destination,
-          status: formData.status,
+          destination: isIngreso ? 'Almacén Central' : formData.destination,
+          status: isIngreso ? 'Disponible' : formData.status,
+          notes: formData.notes,
           user_email: userEmail || 'sistema'
         }]);
 
-        const newStock = formData.current_stock - qty;
-        await supabase.from('finished_products').update({ stock: newStock }).eq('id', formData.finished_product_id);
+        if (isIngreso) {
+          await supabase.from('finished_product_lots').insert([{
+            finished_product_id: formData.finished_product_id,
+            lot_code: lotCode,
+            quantity: qty,
+            unit_price: unitPrice,
+            expiry_date: formData.expiry_date || null,
+            status: 'Disponible'
+          }]);
+
+          const newStock = formData.current_stock + qty;
+          const updatePayload = { stock: newStock };
+          if (unitPrice > 0) updatePayload.price = unitPrice;
+          await supabase.from('finished_products').update(updatePayload).eq('id', formData.finished_product_id);
+        } else {
+          await deductLotsFEFO('finished_product_lots', 'finished_product_id', formData.finished_product_id, qty, formData.lot_number);
+          const newStock = formData.current_stock - qty;
+          await supabase.from('finished_products').update({ stock: newStock }).eq('id', formData.finished_product_id);
+        }
       }
 
-      setSuccessMsg('Operación completada con éxito.');
+      // 7. PROVEEDORES
+      else if (formType === 'proveedor') {
+        const { error } = await supabase.from('suppliers').insert([formData]);
+        if (error) throw error;
+      } else if (formType === 'editar_proveedor') {
+        const { error } = await supabase.from('suppliers').update(formData).eq('id', formData.id);
+        if (error) throw error;
+      }
+
+      setSuccessMsg('Operación registrada y auditada correctamente.');
       setShowModal(false);
       fetchSubViewData();
     } catch (err) {
@@ -272,19 +508,44 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
     }
   };
 
-  const handleDeleteSupplier = async (id) => {
-    if (!window.confirm('¿Está seguro de eliminar este proveedor?')) return;
+  // Eliminaciones con confirmación y trazabilidad
+  const handleDeleteRawMaterial = async (item) => {
+    if (!window.confirm(`¿Eliminar "${item.name}" y todos sus lotes? Esta acción quedará auditada.`)) return;
     try {
-      const { error } = await supabase.from('suppliers').delete().eq('id', id);
+      const { error } = await supabase.from('raw_materials').delete().eq('id', item.id);
       if (error) throw error;
-      setSuccessMsg('Proveedor eliminado.');
+      setSuccessMsg(`Insumo "${item.name}" eliminado por ${userEmail}.`);
+      fetchSubViewData();
+    } catch (err) {
+      setErrorMsg('No se pudo eliminar el insumo.');
+    }
+  };
+
+  const handleDeleteProduct = async (prod) => {
+    if (!window.confirm(`¿Eliminar el producto "${prod.name}"? Esta acción quedará auditada.`)) return;
+    try {
+      const { error } = await supabase.from('finished_products').delete().eq('id', prod.id);
+      if (error) throw error;
+      setSuccessMsg(`Producto "${prod.name}" eliminado por ${userEmail}.`);
+      fetchSubViewData();
+    } catch (err) {
+      setErrorMsg('No se pudo eliminar el producto.');
+    }
+  };
+
+  const handleDeleteSupplier = async (prov) => {
+    if (!window.confirm(`¿Eliminar al proveedor "${prov.business_name || prov.name}"?`)) return;
+    try {
+      const { error } = await supabase.from('suppliers').delete().eq('id', prov.id);
+      if (error) throw error;
+      setSuccessMsg(`Proveedor eliminado por ${userEmail}.`);
       fetchSubViewData();
     } catch (err) {
       setErrorMsg('No se pudo eliminar el proveedor.');
     }
   };
 
-  // Manejo de carga y previsualización de CSV
+  // CSV Handlers
   const handleFileUpload = (e, type) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -315,7 +576,7 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
       setShowCsvModal(true);
     };
     reader.readAsText(file);
-    e.target.value = null; // Reset input
+    e.target.value = null;
   };
 
   const confirmCsvImport = async () => {
@@ -325,25 +586,65 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
 
       if (csvTargetType === 'insumos') {
         for (const row of csvPreviewData) {
-          await supabase.from('raw_materials').insert([{
+          const qty = parseFloat(row.stock || 0);
+          const price = parseFloat(row.unit_price || 0);
+          const { data: inserted } = await supabase.from('raw_materials').insert([{
             name: row.name || 'Sin nombre',
             category: row.category || 'materia prima',
-            stock: parseFloat(row.stock || 0),
+            stock: qty,
             unit: row.unit || 'unidades',
             min_stock: parseFloat(row.min_stock || 10),
+            unit_price: price,
             purchase_date: row.purchase_date || null,
             expiry_date: row.expiry_date || null
-          }]);
+          }]).select().single();
+
+          if (inserted && qty > 0) {
+            await supabase.from('raw_material_lots').insert([{
+              raw_material_id: inserted.id,
+              lot_code: row.lot_number || 'LOTE-CSV',
+              quantity: qty,
+              unit_price: price,
+              purchase_date: row.purchase_date || null,
+              expiry_date: row.expiry_date || null
+            }]);
+            await supabase.from('inventory_movements').insert([{
+              movement_type: 'INGRESO',
+              document_number: 'CSV-IMPORT',
+              raw_material_id: inserted.id,
+              lot_number: row.lot_number || 'LOTE-CSV',
+              quantity: qty,
+              unit: row.unit || 'unidades',
+              unit_price: price,
+              total_price: qty * price,
+              notes: 'Importación masiva vía CSV',
+              user_email: userEmail || 'sistema'
+            }]);
+          }
         }
       } else if (csvTargetType === 'productos') {
         for (const row of csvPreviewData) {
-          await supabase.from('finished_products').insert([{
+          const qty = parseFloat(row.stock || 0);
+          const price = parseFloat(row.price || 0);
+          const { data: inserted } = await supabase.from('finished_products').insert([{
             name: row.name || 'Producto',
             description: row.description || '',
-            stock: parseFloat(row.stock || 0),
+            stock: qty,
             unit: row.unit || 'unidades',
-            price: parseFloat(row.price || 0)
-          }]);
+            price: price,
+            expiry_date: row.expiry_date || null
+          }]).select().single();
+
+          if (inserted && qty > 0) {
+            await supabase.from('finished_product_lots').insert([{
+              finished_product_id: inserted.id,
+              lot_code: row.lot_number || 'LPROD-CSV',
+              quantity: qty,
+              unit_price: price,
+              expiry_date: row.expiry_date || null,
+              status: 'Disponible'
+            }]);
+          }
         }
       } else if (csvTargetType === 'proveedores') {
         for (const row of csvPreviewData) {
@@ -375,11 +676,11 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
   const downloadSampleCsv = (type) => {
     let csvContent = "data:text/csv;charset=utf-8,";
     if (type === 'insumos') {
-      csvContent += "name,category,stock,unit,min_stock,purchase_date,expiry_date\n";
-      csvContent += "Leche Cruda,materia prima,100,litros,20,2026-11-01,2026-11-15\n";
+      csvContent += "name,category,stock,unit,min_stock,unit_price,lot_number,purchase_date,expiry_date\n";
+      csvContent += "Leche Cruda,materia prima,100,litros,20,3.80,LOTE-001,2026-11-10,2026-11-18\n";
     } else if (type === 'productos') {
-      csvContent += "name,description,stock,unit,price\n";
-      csvContent += "Queso Fresco,Presentación 500g,50,unidades,35.00\n";
+      csvContent += "name,description,stock,unit,price,lot_number,expiry_date\n";
+      csvContent += "Queso Fresco,Presentación 500g,50,unidades,35.00,LPROD-01,2026-12-01\n";
     } else if (type === 'proveedores') {
       csvContent += "code,name,business_name,provider_type,city,phone,email,contact_person,rating,senasag_status\n";
       csvContent += "PROV-01,Ganaderos del Sur,Ganaderos del Sur S.R.L.,Leche,Cochabamba,4422111,sur@email.com,Juan Perez,Excelente,Vigente\n";
@@ -399,7 +700,7 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 gap-4 border-b border-gray-200 pb-4">
         <div>
           <h2 className="text-xl font-bold text-gray-800">Almacén APPACREAM</h2>
-          <p className="text-sm text-gray-500">Control de inventario, caducidades, alertas de stock mínimo e importación masiva.</p>
+          <p className="text-sm text-gray-500">Gestión por lotes (FEFO), precios actualizados en Bs., Kardex y auditoría.</p>
         </div>
 
         <div className="flex bg-gray-100 p-1 rounded-lg space-x-1">
@@ -449,7 +750,7 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
         </div>
       )}
 
-      {/* Acciones superiores: Buscador, Botones de alta y Herramientas CSV */}
+      {/* Buscador y Botones Superiores */}
       <div className="flex flex-col md:flex-row justify-between items-center mb-4 gap-4">
         <div className="relative w-full md:w-72">
           <Search className="w-4 h-4 absolute left-3 top-2.5 text-gray-400" />
@@ -465,11 +766,9 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
         </div>
 
         <div className="flex items-center space-x-2 flex-wrap">
-          {/* Botones CSV y Plantillas */}
           <button
             onClick={() => downloadSampleCsv(activeSubView)}
             className="flex items-center space-x-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold px-3 py-2 rounded transition cursor-pointer"
-            title="Descargar plantilla CSV de ejemplo"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Plantilla CSV</span>
@@ -486,7 +785,6 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
             />
           </label>
 
-          {/* Botón Nuevo Registro Individual */}
           {activeSubView === 'insumos' && (
             <button
               onClick={() => openCreateModal('insumo')}
@@ -524,25 +822,28 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
         </div>
       ) : (
         <div className="space-y-8">
+          {/* ========================================================= */}
+          {/* VISTA 1: INSUMOS Y MATERIA PRIMA (CON SUB-LOTES FEFO)     */}
+          {/* ========================================================= */}
           {activeSubView === 'insumos' && (
             <>
               <div>
                 <h3 className="text-sm font-bold text-gray-700 mb-2 flex items-center space-x-2">
                   <Boxes className="w-4 h-4 text-blue-600" />
-                  <span>Inventario de Insumos y Materia Prima</span>
+                  <span>Inventario Consolidado y Sub-Lotes (Orden FEFO: Primero en caducar, primero en salir)</span>
                 </h3>
                 <div className="overflow-x-auto border border-gray-200 rounded-lg">
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="bg-gray-50 border-b border-gray-200 text-xs font-semibold text-gray-600 uppercase">
                         <th className="py-2.5 px-3">Insumo / Material</th>
-                        <th className="py-2.5 px-3">Categoría</th>
-                        <th className="py-2.5 px-3 text-center">Stock Actual</th>
-                        <th className="py-2.5 px-3 text-center">Stock Mínimo</th>
-                        <th className="py-2.5 px-3">F. Compra</th>
-                        <th className="py-2.5 px-3">F. Caducidad</th>
+                        <th className="py-2.5 px-3 text-center">Stock Total</th>
+                        <th className="py-2.5 px-3 text-center">Mínimo</th>
+                        <th className="py-2.5 px-3 text-right">Precio Actual</th>
+                        <th className="py-2.5 px-3">Próx. Caducidad</th>
                         <th className="py-2.5 px-3">Proveedor</th>
-                        <th className="py-2.5 px-3 text-center">Acción / Movimiento</th>
+                        <th className="py-2.5 px-3 text-center">Lotes Activos</th>
+                        <th className="py-2.5 px-3 text-center">Acciones</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-200 text-xs">
@@ -550,36 +851,115 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
                         .filter(i => i.name.toLowerCase().includes(searchTerm.toLowerCase()))
                         .map((item) => {
                           const isLowStock = item.stock <= item.min_stock;
+                          const itemLots = insumoLots.filter(l => l.raw_material_id === item.id);
+                          const nextExpiry = itemLots.length > 0 ? itemLots[0].expiry_date : item.expiry_date;
+                          const isExpanded = !!expandedItems[item.id];
+
                           return (
-                            <tr key={item.id} className={`hover:bg-gray-50 ${isLowStock ? 'bg-red-50/50' : ''}`}>
-                              <td className="py-2.5 px-3 font-bold text-gray-800">
-                                {item.name}
-                                {isLowStock && (
-                                  <span className="ml-2 inline-flex items-center text-[10px] font-bold bg-red-100 text-red-800 px-1.5 py-0.5 rounded" title="Stock bajo mínimo, requiere abastecimiento">
-                                    ⚠️ Alerta Stock
-                                  </span>
-                                )}
-                              </td>
-                              <td className="py-2.5 px-3 capitalize text-gray-600">{item.category}</td>
-                              <td className="py-2.5 px-3 text-center font-bold text-blue-700">
-                                {item.stock} <span className="font-normal text-gray-500">{item.unit}</span>
-                              </td>
-                              <td className="py-2.5 px-3 text-center text-gray-500 font-semibold">
-                                {item.min_stock} {item.unit}
-                              </td>
-                              <td className="py-2.5 px-3 text-gray-600">{item.purchase_date || '-'}</td>
-                              <td className="py-2.5 px-3 font-semibold text-gray-700">{item.expiry_date || 'Sin caducidad'}</td>
-                              <td className="py-2.5 px-3 text-gray-600">{item.suppliers?.business_name || item.suppliers?.name || 'S/A'}</td>
-                              <td className="py-2.5 px-3 text-center">
-                                <button
-                                  onClick={() => openCreateModal('movimiento_insumo', item)}
-                                  className="bg-amber-50 hover:bg-amber-100 text-amber-700 font-semibold px-2 py-1 rounded text-xs border border-amber-200 flex items-center space-x-1 mx-auto transition cursor-pointer"
-                                >
-                                  <Minus className="w-3 h-3" />
-                                  <span>Entrada / Salida</span>
-                                </button>
-                              </td>
-                            </tr>
+                            <React.Fragment key={item.id}>
+                              <tr className={`hover:bg-gray-50 ${isLowStock ? 'bg-red-50/40' : ''}`}>
+                                <td className="py-2.5 px-3 font-bold text-gray-800">
+                                  {item.name}
+                                  <span className="block text-[10px] font-normal text-gray-400 capitalize">{item.category}</span>
+                                  {isLowStock && (
+                                    <span className="mt-1 inline-flex items-center text-[10px] font-bold bg-red-100 text-red-800 px-1.5 py-0.5 rounded">
+                                      ⚠️ Stock Bajo Mínimo
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 text-center font-bold text-blue-700">
+                                  {item.stock} <span className="font-normal text-gray-500">{item.unit}</span>
+                                </td>
+                                <td className="py-2.5 px-3 text-center text-gray-500 font-semibold">
+                                  {item.min_stock}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-semibold text-gray-800">
+                                  Bs. {Number(item.unit_price || 0).toFixed(2)}
+                                </td>
+                                <td className="py-2.5 px-3 font-semibold text-amber-700">
+                                  {nextExpiry || 'N/A'}
+                                </td>
+                                <td className="py-2.5 px-3 text-gray-600">{item.suppliers?.business_name || item.suppliers?.name || 'S/A'}</td>
+                                <td className="py-2.5 px-3 text-center">
+                                  <button
+                                    onClick={() => toggleExpand(item.id)}
+                                    className="inline-flex items-center space-x-1 bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 py-1 rounded text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    <Layers className="w-3 h-3" />
+                                    <span>{itemLots.length} Lote(s)</span>
+                                    {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                                  </button>
+                                </td>
+                                <td className="py-2.5 px-3 text-center">
+                                  <div className="flex justify-center items-center space-x-1">
+                                    <button
+                                      onClick={() => openCreateModal('movimiento_insumo', item)}
+                                      className="bg-amber-50 hover:bg-amber-100 text-amber-700 font-semibold px-2 py-1 rounded text-[11px] border border-amber-200 cursor-pointer"
+                                      title="Registrar Ingreso o Salida"
+                                    >
+                                      Mov.
+                                    </button>
+                                    <button
+                                      onClick={() => openCreateModal('editar_insumo', item)}
+                                      className="p-1 text-blue-600 hover:bg-blue-50 rounded cursor-pointer"
+                                      title="Editar Insumo"
+                                    >
+                                      <Edit className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      onClick={() => handleDeleteRawMaterial(item)}
+                                      className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                                      title="Eliminar Insumo"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+
+                              {/* Desglose de Sub-lotes FEFO */}
+                              {isExpanded && (
+                                <tr className="bg-slate-50/80">
+                                  <td colSpan="8" className="p-3 pl-8">
+                                    <div className="border-l-2 border-blue-400 pl-3">
+                                      <p className="text-[11px] font-bold text-slate-700 mb-1.5">
+                                        Desglose de Partidas Activas (Prioridad de salida FEFO):
+                                      </p>
+                                      {itemLots.length === 0 ? (
+                                        <p className="text-xs text-gray-400">No hay lotes activos registrados con saldo mayor a 0.</p>
+                                      ) : (
+                                        <table className="w-full text-left text-[11px] bg-white border rounded">
+                                          <thead>
+                                            <tr className="bg-slate-100 text-slate-600 border-b">
+                                              <th className="py-1 px-2">Prioridad</th>
+                                              <th className="py-1 px-2">Identificador Lote</th>
+                                              <th className="py-1 px-2 text-right">Saldo Lote</th>
+                                              <th className="py-1 px-2 text-right">Costo Compra (Bs.)</th>
+                                              <th className="py-1 px-2">Fecha Ingreso</th>
+                                              <th className="py-1 px-2">Fecha Caducidad</th>
+                                            </tr>
+                                          </thead>
+                                          <tbody className="divide-y">
+                                            {itemLots.map((lot, idx) => (
+                                              <tr key={lot.id}>
+                                                <td className="py-1 px-2 font-bold text-blue-600">
+                                                  {idx === 0 ? '1° (Sale primero)' : `${idx + 1}°`}
+                                                </td>
+                                                <td className="py-1 px-2 font-mono font-bold">{lot.lot_code}</td>
+                                                <td className="py-1 px-2 text-right font-bold">{lot.quantity} {item.unit}</td>
+                                                <td className="py-1 px-2 text-right">Bs. {Number(lot.unit_price).toFixed(2)}</td>
+                                                <td className="py-1 px-2 text-gray-500">{lot.purchase_date || '-'}</td>
+                                                <td className="py-1 px-2 font-semibold text-red-700">{lot.expiry_date || 'Sin fecha'}</td>
+                                              </tr>
+                                            ))}
+                                          </tbody>
+                                        </table>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
                           );
                         })}
                     </tbody>
@@ -587,36 +967,37 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
                 </div>
               </div>
 
-              {/* Historial Kardex Insumos */}
+              {/* Historial Kardex Insumos con Notas */}
               <div>
                 <h3 className="text-sm font-bold text-gray-700 mb-2 flex items-center space-x-2">
                   <History className="w-4 h-4 text-slate-600" />
-                  <span>Historial de Movimientos / Kardex (Insumos)</span>
+                  <span>Historial de Movimientos / Kardex (Insumos y Auditoría)</span>
                 </h3>
                 <div className="overflow-x-auto border border-gray-200 rounded-lg">
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="bg-slate-800 text-white text-xs font-semibold uppercase">
-                        <th className="py-2.5 px-3">N° Mov.</th>
-                        <th className="py-2.5 px-3">Fecha y Hora</th>
-                        <th className="py-2.5 px-3">Tipo</th>
-                        <th className="py-2.5 px-3">N° Doc.</th>
-                        <th className="py-2.5 px-3">Insumo</th>
-                        <th className="py-2.5 px-3">Lote</th>
-                        <th className="py-2.5 px-3 text-right">Cantidad</th>
-                        <th className="py-2.5 px-3 text-right">P. Unit. (Bs.)</th>
-                        <th className="py-2.5 px-3 text-right">Total (Bs.)</th>
-                        <th className="py-2.5 px-3">Registrado por</th>
+                        <th className="py-2 px-3">N°</th>
+                        <th className="py-2 px-3">Fecha y Hora</th>
+                        <th className="py-2 px-3">Tipo</th>
+                        <th className="py-2 px-3">N° Doc.</th>
+                        <th className="py-2 px-3">Insumo</th>
+                        <th className="py-2 px-3">Lote</th>
+                        <th className="py-2 px-3 text-right">Cantidad</th>
+                        <th className="py-2 px-3 text-right">P. Unit.</th>
+                        <th className="py-2 px-3 text-right">Total (Bs.)</th>
+                        <th className="py-2 px-3">Notas / Observaciones</th>
+                        <th className="py-2 px-3">Usuario</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-200 text-xs">
                       {insumosMovements.length === 0 ? (
-                        <tr><td colSpan="10" className="text-center py-4 text-gray-400">Sin movimientos registrados.</td></tr>
+                        <tr><td colSpan="11" className="text-center py-4 text-gray-400">Sin movimientos registrados.</td></tr>
                       ) : (
                         insumosMovements.map((m) => (
                           <tr key={m.id} className="hover:bg-gray-50">
                             <td className="py-2 px-3 font-mono font-bold">#{m.movement_number}</td>
-                            <td className="py-2 px-3 text-gray-500">{new Date(m.created_at).toLocaleString()}</td>
+                            <td className="py-2 px-3 text-gray-500 text-[11px]">{new Date(m.created_at).toLocaleString()}</td>
                             <td className="py-2 px-3">
                               <span className={`px-2 py-0.5 rounded font-bold text-[10px] ${
                                 m.movement_type === 'INGRESO' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
@@ -625,11 +1006,12 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
                               </span>
                             </td>
                             <td className="py-2 px-3 font-semibold">{m.document_number || '-'}</td>
-                            <td className="py-2 px-3 font-medium text-gray-800">{m.raw_materials?.name || '-'}</td>
-                            <td className="py-2 px-3 text-gray-600">{m.lot_number || '-'}</td>
+                            <td className="py-2 px-3 font-medium text-gray-800">{m.raw_materials?.name || 'Eliminado'}</td>
+                            <td className="py-2 px-3 font-mono text-gray-600">{m.lot_number || '-'}</td>
                             <td className="py-2 px-3 text-right font-bold">{m.quantity} {m.unit}</td>
                             <td className="py-2 px-3 text-right">Bs. {Number(m.unit_price).toFixed(2)}</td>
                             <td className="py-2 px-3 text-right font-bold">Bs. {Number(m.total_price).toFixed(2)}</td>
+                            <td className="py-2 px-3 text-gray-600 italic max-w-xs truncate" title={m.notes}>{m.notes || '-'}</td>
                             <td className="py-2 px-3 text-gray-500 text-[11px]">{m.user_email}</td>
                           </tr>
                         ))
@@ -641,70 +1023,148 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
             </>
           )}
 
+          {/* ========================================================= */}
+          {/* VISTA 2: PRODUCTOS TERMINADOS (CON LOTES Y ACCIONES)      */}
+          {/* ========================================================= */}
           {activeSubView === 'productos' && (
             <>
               <div>
-                <h3 className="text-sm font-bold text-gray-700 mb-2">Inventario de Productos Terminados</h3>
+                <h3 className="text-sm font-bold text-gray-700 mb-2">Inventario de Productos Terminados (Lotes FEFO)</h3>
                 <div className="overflow-x-auto border border-gray-200 rounded-lg">
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="bg-gray-50 border-b border-gray-200 text-xs font-semibold text-gray-600 uppercase">
-                        <th className="py-2.5 px-4">Producto Lácteo</th>
-                        <th className="py-2.5 px-4">Descripción</th>
-                        <th className="py-2.5 px-4 text-center">Stock Disponible</th>
-                        <th className="py-2.5 px-4 text-right">Precio Unitario</th>
-                        <th className="py-2.5 px-4 text-center">Acción / Salidas</th>
+                        <th className="py-2.5 px-3">Producto Lácteo</th>
+                        <th className="py-2.5 px-3 text-center">Stock Total</th>
+                        <th className="py-2.5 px-3 text-right">Precio Unitario</th>
+                        <th className="py-2.5 px-3">Próx. Vencimiento</th>
+                        <th className="py-2.5 px-3 text-center">Lotes Activos</th>
+                        <th className="py-2.5 px-3 text-center">Acciones</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-200 text-xs">
                       {productos
                         .filter(p => p.name.toLowerCase().includes(searchTerm.toLowerCase()))
-                        .map((prod) => (
-                          <tr key={prod.id} className="hover:bg-gray-50">
-                            <td className="py-2.5 px-4 font-bold text-gray-800">{prod.name}</td>
-                            <td className="py-2.5 px-4 text-gray-500">{prod.description || '-'}</td>
-                            <td className="py-2.5 px-4 text-center font-bold text-green-700">
-                              {prod.stock} <span className="font-normal text-gray-500">{prod.unit}</span>
-                            </td>
-                            <td className="py-2.5 px-4 text-right font-semibold text-gray-800">
-                              Bs. {Number(prod.price).toFixed(2)}
-                            </td>
-                            <td className="py-2.5 px-4 text-center">
-                              <button
-                                onClick={() => openCreateModal('movimiento_producto', prod)}
-                                className="bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold px-2.5 py-1 rounded text-xs border border-blue-200 flex items-center space-x-1 mx-auto transition cursor-pointer"
-                              >
-                                <Minus className="w-3 h-3" />
-                                <span>Registrar Salida / Venta</span>
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
+                        .map((prod) => {
+                          const pLots = productLots.filter(l => l.finished_product_id === prod.id);
+                          const nextExp = pLots.length > 0 ? pLots[0].expiry_date : prod.expiry_date;
+                          const isExpanded = !!expandedItems[prod.id];
+
+                          return (
+                            <React.Fragment key={prod.id}>
+                              <tr className="hover:bg-gray-50">
+                                <td className="py-2.5 px-3 font-bold text-gray-800">
+                                  {prod.name}
+                                  <span className="block text-[10px] font-normal text-gray-500">{prod.description || '-'}</span>
+                                </td>
+                                <td className="py-2.5 px-3 text-center font-bold text-green-700">
+                                  {prod.stock} <span className="font-normal text-gray-500">{prod.unit}</span>
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-semibold text-gray-800">
+                                  Bs. {Number(prod.price).toFixed(2)}
+                                </td>
+                                <td className="py-2.5 px-3 font-semibold text-amber-700">
+                                  {nextExp || 'N/A'}
+                                </td>
+                                <td className="py-2.5 px-3 text-center">
+                                  <button
+                                    onClick={() => toggleExpand(prod.id)}
+                                    className="inline-flex items-center space-x-1 bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 py-1 rounded text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    <Layers className="w-3 h-3" />
+                                    <span>{pLots.length} Lote(s)</span>
+                                    {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                                  </button>
+                                </td>
+                                <td className="py-2.5 px-3 text-center">
+                                  <div className="flex justify-center items-center space-x-1">
+                                    <button
+                                      onClick={() => openCreateModal('movimiento_producto', prod)}
+                                      className="bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold px-2 py-1 rounded text-[11px] border border-blue-200 cursor-pointer"
+                                    >
+                                      Ingreso / Salida
+                                    </button>
+                                    <button
+                                      onClick={() => openCreateModal('editar_producto', prod)}
+                                      className="p-1 text-blue-600 hover:bg-blue-50 rounded cursor-pointer"
+                                      title="Editar Producto"
+                                    >
+                                      <Edit className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      onClick={() => handleDeleteProduct(prod)}
+                                      className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                                      title="Eliminar Producto"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+
+                              {isExpanded && (
+                                <tr className="bg-slate-50/80">
+                                  <td colSpan="6" className="p-3 pl-8">
+                                    <div className="border-l-2 border-green-500 pl-3">
+                                      <p className="text-[11px] font-bold text-slate-700 mb-1.5">Lotes Disponibles (Orden FEFO):</p>
+                                      {pLots.length === 0 ? (
+                                        <p className="text-xs text-gray-400">Sin lotes activos.</p>
+                                      ) : (
+                                        <table className="w-full text-left text-[11px] bg-white border rounded">
+                                          <thead>
+                                            <tr className="bg-slate-100 text-slate-600 border-b">
+                                              <th className="py-1 px-2">Prioridad</th>
+                                              <th className="py-1 px-2">Lote</th>
+                                              <th className="py-1 px-2 text-right">Cantidad</th>
+                                              <th className="py-1 px-2 text-right">Precio Unit. (Bs.)</th>
+                                              <th className="py-1 px-2">Fecha Caducidad</th>
+                                            </tr>
+                                          </thead>
+                                          <tbody className="divide-y">
+                                            {pLots.map((lot, idx) => (
+                                              <tr key={lot.id}>
+                                                <td className="py-1 px-2 font-bold text-green-700">{idx === 0 ? '1° (Sale primero)' : `${idx + 1}°`}</td>
+                                                <td className="py-1 px-2 font-mono font-bold">{lot.lot_code}</td>
+                                                <td className="py-1 px-2 text-right font-bold">{lot.quantity} {prod.unit}</td>
+                                                <td className="py-1 px-2 text-right">Bs. {Number(lot.unit_price).toFixed(2)}</td>
+                                                <td className="py-1 px-2 font-semibold text-red-700">{lot.expiry_date || 'Sin fecha'}</td>
+                                              </tr>
+                                            ))}
+                                          </tbody>
+                                        </table>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
                     </tbody>
                   </table>
                 </div>
               </div>
 
-              {/* Historial Productos */}
+              {/* Historial Kardex Productos */}
               <div>
                 <h3 className="text-sm font-bold text-gray-700 mb-2 flex items-center space-x-2">
                   <History className="w-4 h-4 text-slate-600" />
-                  <span>Historial de Movimientos de Productos Lácteos</span>
+                  <span>Historial de Movimientos de Productos Terminados</span>
                 </h3>
                 <div className="overflow-x-auto border border-gray-200 rounded-lg">
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="bg-slate-800 text-white text-xs font-semibold uppercase">
-                        <th className="py-2.5 px-3">N° Mov.</th>
-                        <th className="py-2.5 px-3">Fecha y Hora</th>
-                        <th className="py-2.5 px-3">Producto</th>
-                        <th className="py-2.5 px-3">Lote</th>
-                        <th className="py-2.5 px-3">Tipo</th>
-                        <th className="py-2.5 px-3 text-right">Cantidad</th>
-                        <th className="py-2.5 px-3 text-right">Total (Bs.)</th>
-                        <th className="py-2.5 px-3">Destino</th>
-                        <th className="py-2.5 px-3">Estado</th>
-                        <th className="py-2.5 px-3">Registrado por</th>
+                        <th className="py-2 px-3">N°</th>
+                        <th className="py-2 px-3">Fecha y Hora</th>
+                        <th className="py-2 px-3">Producto</th>
+                        <th className="py-2 px-3">Lote</th>
+                        <th className="py-2 px-3">Tipo</th>
+                        <th className="py-2 px-3 text-right">Cantidad</th>
+                        <th className="py-2 px-3 text-right">Total (Bs.)</th>
+                        <th className="py-2 px-3">Destino / Estado</th>
+                        <th className="py-2 px-3">Notas</th>
+                        <th className="py-2 px-3">Usuario</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-200 text-xs">
@@ -714,18 +1174,16 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
                         productsMovements.map((m) => (
                           <tr key={m.id} className="hover:bg-gray-50">
                             <td className="py-2 px-3 font-mono font-bold">#{m.movement_number}</td>
-                            <td className="py-2 px-3 text-gray-500">{new Date(m.created_at).toLocaleString()}</td>
-                            <td className="py-2 px-3 font-bold">{m.finished_products?.name || '-'}</td>
+                            <td className="py-2 px-3 text-gray-500 text-[11px]">{new Date(m.created_at).toLocaleString()}</td>
+                            <td className="py-2 px-3 font-bold">{m.finished_products?.name || 'Eliminado'}</td>
                             <td className="py-2 px-3 font-mono">{m.lot_number || '-'}</td>
                             <td className="py-2 px-3 uppercase text-[10px] font-bold">{m.movement_type}</td>
                             <td className="py-2 px-3 text-right font-bold">{m.quantity} {m.unit}</td>
                             <td className="py-2 px-3 text-right font-bold">Bs. {Number(m.total_price).toFixed(2)}</td>
-                            <td className="py-2 px-3 text-gray-600">{m.destination || '-'}</td>
-                            <td className="py-2 px-3">
-                              <span className="bg-blue-50 text-blue-700 px-2 py-0.5 rounded font-semibold text-[10px]">
-                                {m.status}
-                              </span>
+                            <td className="py-2 px-3 text-gray-600">
+                              {m.destination || '-'} <span className="ml-1 bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded text-[10px] font-bold">{m.status}</span>
                             </td>
+                            <td className="py-2 px-3 text-gray-600 italic max-w-xs truncate" title={m.notes}>{m.notes || '-'}</td>
                             <td className="py-2 px-3 text-gray-500 text-[11px]">{m.user_email}</td>
                           </tr>
                         ))
@@ -737,6 +1195,9 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
             </>
           )}
 
+          {/* ========================================================= */}
+          {/* VISTA 3: PROVEEDORES                                      */}
+          {/* ========================================================= */}
           {activeSubView === 'proveedores' && (
             <div className="overflow-x-auto border border-gray-200 rounded-lg">
               <table className="w-full text-left border-collapse">
@@ -782,7 +1243,7 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
                               <Edit className="w-3.5 h-3.5" />
                             </button>
                             <button
-                              onClick={() => handleDeleteSupplier(prov.id)}
+                              onClick={() => handleDeleteSupplier(prov)}
                               className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer"
                               title="Eliminar"
                             >
@@ -799,17 +1260,20 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
         </div>
       )}
 
-      {/* MODAL DE FORMULARIO GENERAL */}
+      {/* ========================================================= */}
+      {/* MODAL DINÁMICO DE FORMULARIOS                             */}
+      {/* ========================================================= */}
       {showModal && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex justify-center items-center z-50 p-4">
           <div className="bg-white rounded-lg shadow-xl w-full max-w-lg p-6 relative max-h-[90vh] overflow-y-auto">
             <h3 className="text-base font-bold text-gray-800 mb-4 capitalize">
-              {formType === 'movimiento_insumo' ? `Registrar Movimiento: ${formData.raw_material_name}` : 
-               formType === 'movimiento_producto' ? `Registrar Salida: ${formData.finished_product_name}` : 
+              {formType === 'movimiento_insumo' ? `Movimiento de Insumo: ${formData.raw_material_name}` : 
+               formType === 'movimiento_producto' ? `Movimiento de Producto: ${formData.finished_product_name}` : 
                `Formulario: ${formType.replace('_', ' ')}`}
             </h3>
 
             <form onSubmit={handleSaveItem} className="space-y-3 text-xs">
+              {/* MODAL MOVIMIENTO INSUMO */}
               {formType === 'movimiento_insumo' && (
                 <>
                   <div className="grid grid-cols-2 gap-2">
@@ -820,10 +1284,10 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
                         name="movement_type"
                         value={formData.movement_type}
                         onChange={(e) => setFormData({ ...formData, movement_type: e.target.value })}
-                        className="w-full border rounded p-2 bg-white"
+                        className="w-full border rounded p-2 bg-white font-semibold"
                       >
-                        <option value="EGRESO">EGRESO (Salida a producción)</option>
-                        <option value="INGRESO">INGRESO (Compra / Entrada)</option>
+                        <option value="EGRESO">EGRESO (Salida FEFO)</option>
+                        <option value="INGRESO">INGRESO (Nuevo Lote / Compra)</option>
                       </select>
                     </div>
                     <div>
@@ -843,16 +1307,34 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
 
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className="block font-semibold mb-1">N° Lote</label>
-                      <input
-                        id="lot_number"
-                        name="lot_number"
-                        type="text"
-                        value={formData.lot_number}
-                        onChange={(e) => setFormData({ ...formData, lot_number: e.target.value })}
-                        className="w-full border rounded p-2"
-                        placeholder="LOTE-2026-A"
-                      />
+                      <label className="block font-semibold mb-1">
+                        {formData.movement_type === 'EGRESO' ? 'Lote a Descontar (Sugerido FEFO)' : 'Identificador Nuevo Lote'}
+                      </label>
+                      {formData.movement_type === 'EGRESO' && formData.available_lots?.length > 0 ? (
+                        <select
+                          id="lot_number"
+                          name="lot_number"
+                          value={formData.lot_number}
+                          onChange={(e) => setFormData({ ...formData, lot_number: e.target.value })}
+                          className="w-full border rounded p-2 bg-white font-mono"
+                        >
+                          {formData.available_lots.map((l, i) => (
+                            <option key={l.id} value={l.lot_code}>
+                              {l.lot_code} (Disp: {l.quantity} - Vence: {l.expiry_date || 'N/A'}) {i === 0 ? '[FEFO 1°]' : ''}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          id="lot_number"
+                          name="lot_number"
+                          type="text"
+                          value={formData.lot_number}
+                          onChange={(e) => setFormData({ ...formData, lot_number: e.target.value })}
+                          className="w-full border rounded p-2 font-mono"
+                          placeholder="LOTE-2026-B"
+                        />
+                      )}
                     </div>
                     <div>
                       <label className="block font-semibold mb-1">Cantidad ({formData.unit})</label>
@@ -869,36 +1351,66 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
                     </div>
                   </div>
 
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block font-semibold mb-1">Precio Unitario (Bs.)</label>
+                      <input
+                        id="unit_price"
+                        name="unit_price"
+                        type="number"
+                        step="0.01"
+                        value={formData.unit_price}
+                        onChange={(e) => setFormData({ ...formData, unit_price: e.target.value })}
+                        className="w-full border rounded p-2"
+                        placeholder="0.00"
+                      />
+                    </div>
+                    {formData.movement_type === 'INGRESO' && (
+                      <div>
+                        <label className="block font-semibold mb-1">Fecha Caducidad del Lote</label>
+                        <input
+                          id="mov_expiry_date"
+                          name="mov_expiry_date"
+                          type="date"
+                          value={formData.expiry_date}
+                          onChange={(e) => setFormData({ ...formData, expiry_date: e.target.value })}
+                          className="w-full border rounded p-2"
+                        />
+                      </div>
+                    )}
+                  </div>
+
                   <div>
-                    <label className="block font-semibold mb-1">Precio Unitario (Bs.)</label>
-                    <input
-                      id="unit_price"
-                      name="unit_price"
-                      type="number"
-                      step="0.01"
-                      value={formData.unit_price}
-                      onChange={(e) => setFormData({ ...formData, unit_price: e.target.value })}
+                    <label className="block font-semibold mb-1">Notas / Observaciones del Movimiento</label>
+                    <textarea
+                      id="mov_notes"
+                      name="mov_notes"
+                      rows="2"
+                      value={formData.notes}
+                      onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
                       className="w-full border rounded p-2"
-                      placeholder="0.00"
+                      placeholder="Ej. Entrega para lote de yogurt frutilla o compra con ajuste de precio..."
                     />
                   </div>
                 </>
               )}
 
+              {/* MODAL MOVIMIENTO PRODUCTO TERMINADO */}
               {formType === 'movimiento_producto' && (
                 <>
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className="block font-semibold mb-1">Tipo de Salida</label>
+                      <label className="block font-semibold mb-1">Tipo de Movimiento</label>
                       <select
                         id="prod_mov_type"
                         name="prod_mov_type"
                         value={formData.movement_type}
                         onChange={(e) => setFormData({ ...formData, movement_type: e.target.value })}
-                        className="w-full border rounded p-2 bg-white"
+                        className="w-full border rounded p-2 bg-white font-semibold"
                       >
-                        <option value="SALIDA_VENTA">Salida por Venta</option>
-                        <option value="AJUSTE">Ajuste de Inventario</option>
+                        <option value="SALIDA_VENTA">Salida por Venta / Despacho</option>
+                        <option value="INGRESO_PRODUCCION">Ingreso de Producción (Nuevo Lote)</option>
+                        <option value="AJUSTE">Ajuste / Merma</option>
                       </select>
                     </div>
                     <div>
@@ -910,8 +1422,7 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
                         required
                         value={formData.lot_number}
                         onChange={(e) => setFormData({ ...formData, lot_number: e.target.value })}
-                        className="w-full border rounded p-2"
-                        placeholder="LOTE-01"
+                        className="w-full border rounded p-2 font-mono"
                       />
                     </div>
                   </div>
@@ -945,82 +1456,106 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
+                  {formData.movement_type === 'INGRESO_PRODUCCION' ? (
                     <div>
-                      <label className="block font-semibold mb-1">Destino</label>
+                      <label className="block font-semibold mb-1">Fecha de Caducidad del Lote Producido</label>
                       <input
-                        id="prod_dest"
-                        name="prod_dest"
-                        type="text"
-                        required
-                        value={formData.destination}
-                        onChange={(e) => setFormData({ ...formData, destination: e.target.value })}
+                        id="prod_mov_exp"
+                        name="prod_mov_exp"
+                        type="date"
+                        value={formData.expiry_date}
+                        onChange={(e) => setFormData({ ...formData, expiry_date: e.target.value })}
                         className="w-full border rounded p-2"
-                        placeholder="Cliente X / Tienda Central"
                       />
                     </div>
-                    <div>
-                      <label className="block font-semibold mb-1">Estado</label>
-                      <select
-                        id="prod_status"
-                        name="prod_status"
-                        value={formData.status}
-                        onChange={(e) => setFormData({ ...formData, status: e.target.value })}
-                        className="w-full border rounded p-2 bg-white"
-                      >
-                        <option value="Disponible">Disponible</option>
-                        <option value="Vendido">Vendido</option>
-                        <option value="Otro">Otro</option>
-                      </select>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block font-semibold mb-1">Destino</label>
+                        <input
+                          id="prod_dest"
+                          name="prod_dest"
+                          type="text"
+                          required
+                          value={formData.destination}
+                          onChange={(e) => setFormData({ ...formData, destination: e.target.value })}
+                          className="w-full border rounded p-2"
+                          placeholder="Cliente / Agencia"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold mb-1">Estado</label>
+                        <select
+                          id="prod_status"
+                          name="prod_status"
+                          value={formData.status}
+                          onChange={(e) => setFormData({ ...formData, status: e.target.value })}
+                          className="w-full border rounded p-2 bg-white"
+                        >
+                          <option value="Vendido">Vendido</option>
+                          <option value="Disponible">Disponible</option>
+                          <option value="Otro">Otro</option>
+                        </select>
+                      </div>
                     </div>
+                  )}
+
+                  <div>
+                    <label className="block font-semibold mb-1">Notas / Observaciones</label>
+                    <textarea
+                      id="prod_mov_notes"
+                      name="prod_mov_notes"
+                      rows="2"
+                      value={formData.notes}
+                      onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+                      className="w-full border rounded p-2"
+                      placeholder="Detalles adicionales del despacho o producción..."
+                    />
                   </div>
                 </>
               )}
 
-              {formType === 'insumo' && (
+              {/* MODAL CREAR / EDITAR INSUMO */}
+              {(formType === 'insumo' || formType === 'editar_insumo') && (
                 <>
                   <div>
                     <label className="block font-semibold mb-1">Nombre Insumo / Materia Prima</label>
-                    <input id="insumo_name" name="insumo_name" type="text" required value={formData.name} onChange={(e) => setFormData({ ...formData, name: e.target.value })} className="w-full border rounded p-2" placeholder="Leche Cruda" />
+                    <input id="insumo_name" name="insumo_name" type="text" required value={formData.name} onChange={(e) => setFormData({ ...formData, name: e.target.value })} className="w-full border rounded p-2" />
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <label className="block font-semibold mb-1">Categoría</label>
-                      <input id="insumo_cat" name="insumo_cat" type="text" value={formData.category} onChange={(e) => setFormData({ ...formData, category: e.target.value })} className="w-full border rounded p-2" placeholder="materia prima" />
+                      <input id="insumo_cat" name="insumo_cat" type="text" value={formData.category} onChange={(e) => setFormData({ ...formData, category: e.target.value })} className="w-full border rounded p-2" />
                     </div>
                     <div>
                       <label className="block font-semibold mb-1">Stock Mínimo (Alerta)</label>
                       <input id="insumo_min" name="insumo_min" type="number" step="0.01" required value={formData.min_stock} onChange={(e) => setFormData({ ...formData, min_stock: e.target.value })} className="w-full border rounded p-2" />
                     </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-3 gap-2">
+                    {formType === 'insumo' && (
+                      <div>
+                        <label className="block font-semibold mb-1">Stock Inicial</label>
+                        <input id="insumo_stock" name="insumo_stock" type="number" step="0.01" required value={formData.stock} onChange={(e) => setFormData({ ...formData, stock: e.target.value })} className="w-full border rounded p-2" />
+                      </div>
+                    )}
                     <div>
-                      <label className="block font-semibold mb-1">Stock Inicial</label>
-                      <input id="insumo_stock" name="insumo_stock" type="number" step="0.01" required value={formData.stock} onChange={(e) => setFormData({ ...formData, stock: e.target.value })} className="w-full border rounded p-2" />
+                      <label className="block font-semibold mb-1">Unidad</label>
+                      <input id="insumo_unit" name="insumo_unit" type="text" required value={formData.unit} onChange={(e) => setFormData({ ...formData, unit: e.target.value })} className="w-full border rounded p-2" />
                     </div>
                     <div>
-                      <label className="block font-semibold mb-1">Unidad Medida</label>
-                      <input id="insumo_unit" name="insumo_unit" type="text" required value={formData.unit} onChange={(e) => setFormData({ ...formData, unit: e.target.value })} className="w-full border rounded p-2" placeholder="litros, kg" />
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block font-semibold mb-1">Precio Unitario (Bs.)</label>
-                      <input id="insumo_price" name="insumo_price" type="number" step="0.01" required value={formData.unit_price} onChange={(e) => setFormData({ ...formData, unit_price: e.target.value })} className="w-full border rounded p-2" placeholder="0.00" />
-                    </div>
-                    <div>
-                      <label className="block font-semibold mb-1">N° Lote Inicial</label>
-                      <input id="insumo_lot" name="insumo_lot" type="text" value={formData.lot_number} onChange={(e) => setFormData({ ...formData, lot_number: e.target.value })} className="w-full border rounded p-2" />
+                      <label className="block font-semibold mb-1">Precio Actual (Bs.)</label>
+                      <input id="insumo_price" name="insumo_price" type="number" step="0.01" required value={formData.unit_price} onChange={(e) => setFormData({ ...formData, unit_price: e.target.value })} className="w-full border rounded p-2" />
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className="block font-semibold mb-1">Fecha de Compra</label>
-                      <input id="insumo_pdate" name="insumo_pdate" type="date" value={formData.purchase_date} onChange={(e) => setFormData({ ...formData, purchase_date: e.target.value })} className="w-full border rounded p-2" />
+                      <label className="block font-semibold mb-1">Identificador Lote</label>
+                      <input id="insumo_lot" name="insumo_lot" type="text" value={formData.lot_number || ''} onChange={(e) => setFormData({ ...formData, lot_number: e.target.value })} className="w-full border rounded p-2 font-mono" />
                     </div>
                     <div>
-                      <label className="block font-semibold mb-1">Fecha de Caducidad</label>
-                      <input id="insumo_edate" name="insumo_edate" type="date" value={formData.expiry_date} onChange={(e) => setFormData({ ...formData, expiry_date: e.target.value })} className="w-full border rounded p-2" />
+                      <label className="block font-semibold mb-1">Fecha Caducidad</label>
+                      <input id="insumo_edate" name="insumo_edate" type="date" value={formData.expiry_date || ''} onChange={(e) => setFormData({ ...formData, expiry_date: e.target.value })} className="w-full border rounded p-2" />
                     </div>
                   </div>
                   <div>
@@ -1028,7 +1563,7 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
                     <select
                       id="supplier_id"
                       name="supplier_id"
-                      value={formData.supplier_id}
+                      value={formData.supplier_id || ''}
                       onChange={(e) => setFormData({ ...formData, supplier_id: e.target.value })}
                       className="w-full border rounded p-2 bg-white"
                     >
@@ -1038,56 +1573,78 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
                       ))}
                     </select>
                   </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Notas de Registro / Auditoría</label>
+                    <input id="insumo_notes" name="insumo_notes" type="text" value={formData.notes || ''} onChange={(e) => setFormData({ ...formData, notes: e.target.value })} className="w-full border rounded p-2" placeholder="Motivo del alta o modificación..." />
+                  </div>
                 </>
               )}
 
-              {formType === 'producto' && (
+              {/* MODAL CREAR / EDITAR PRODUCTO TERMINADO */}
+              {(formType === 'producto' || formType === 'editar_producto') && (
                 <>
                   <div>
                     <label className="block font-semibold mb-1">Nombre Producto Lácteo</label>
-                    <input id="prod_name" name="prod_name" type="text" required value={formData.name} onChange={(e) => setFormData({ ...formData, name: e.target.value })} className="w-full border rounded p-2" placeholder="Queso Fresco" />
+                    <input id="prod_name" name="prod_name" type="text" required value={formData.name} onChange={(e) => setFormData({ ...formData, name: e.target.value })} className="w-full border rounded p-2" />
                   </div>
                   <div>
                     <label className="block font-semibold mb-1">Descripción</label>
-                    <input id="prod_desc" name="prod_desc" type="text" value={formData.description} onChange={(e) => setFormData({ ...formData, description: e.target.value })} className="w-full border rounded p-2" placeholder="Presentación 500g" />
+                    <input id="prod_desc" name="prod_desc" type="text" value={formData.description || ''} onChange={(e) => setFormData({ ...formData, description: e.target.value })} className="w-full border rounded p-2" />
                   </div>
                   <div className="grid grid-cols-3 gap-2">
-                    <div>
-                      <label className="block font-semibold mb-1">Stock Inicial</label>
-                      <input id="prod_stock" name="prod_stock" type="number" step="0.01" required value={formData.stock} onChange={(e) => setFormData({ ...formData, stock: e.target.value })} className="w-full border rounded p-2" />
-                    </div>
+                    {formType === 'producto' && (
+                      <div>
+                        <label className="block font-semibold mb-1">Stock Inicial</label>
+                        <input id="prod_stock" name="prod_stock" type="number" step="0.01" required value={formData.stock} onChange={(e) => setFormData({ ...formData, stock: e.target.value })} className="w-full border rounded p-2" />
+                      </div>
+                    )}
                     <div>
                       <label className="block font-semibold mb-1">Unidad</label>
-                      <input id="prod_unit" name="prod_unit" type="text" required value={formData.unit} onChange={(e) => setFormData({ ...formData, unit: e.target.value })} className="w-full border rounded p-2" placeholder="unidades" />
+                      <input id="prod_unit" name="prod_unit" type="text" required value={formData.unit} onChange={(e) => setFormData({ ...formData, unit: e.target.value })} className="w-full border rounded p-2" />
                     </div>
                     <div>
                       <label className="block font-semibold mb-1">Precio Unit. (Bs.)</label>
-                      <input id="prod_price" name="prod_price" type="number" step="0.01" required value={formData.price} onChange={(e) => setFormData({ ...formData, price: e.target.value })} className="w-full border rounded p-2" placeholder="0.00" />
+                      <input id="prod_price" name="prod_price" type="number" step="0.01" required value={formData.price} onChange={(e) => setFormData({ ...formData, price: e.target.value })} className="w-full border rounded p-2" />
                     </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block font-semibold mb-1">Lote Inicial</label>
+                      <input id="prod_init_lot" name="prod_init_lot" type="text" value={formData.lot_number || ''} onChange={(e) => setFormData({ ...formData, lot_number: e.target.value })} className="w-full border rounded p-2 font-mono" />
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">Fecha Caducidad</label>
+                      <input id="prod_edate" name="prod_edate" type="date" value={formData.expiry_date || ''} onChange={(e) => setFormData({ ...formData, expiry_date: e.target.value })} className="w-full border rounded p-2" />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Notas de Registro / Auditoría</label>
+                    <input id="prod_notes" name="prod_notes" type="text" value={formData.notes || ''} onChange={(e) => setFormData({ ...formData, notes: e.target.value })} className="w-full border rounded p-2" />
                   </div>
                 </>
               )}
 
+              {/* MODAL PROVEEDOR */}
               {(formType === 'proveedor' || formType === 'editar_proveedor') && (
                 <>
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <label className="block font-semibold mb-1">Código</label>
-                      <input id="prov_code" name="prov_code" type="text" required value={formData.code} onChange={(e) => setFormData({ ...formData, code: e.target.value })} className="w-full border rounded p-2" placeholder="PROV-001" />
+                      <input id="prov_code" name="prov_code" type="text" required value={formData.code} onChange={(e) => setFormData({ ...formData, code: e.target.value })} className="w-full border rounded p-2" />
                     </div>
                     <div>
                       <label className="block font-semibold mb-1">Razón Social / Nombre</label>
-                      <input id="prov_name" name="prov_name" type="text" required value={formData.business_name} onChange={(e) => setFormData({ ...formData, business_name: e.target.value, name: e.target.value })} className="w-full border rounded p-2" placeholder="Lácteos del Valle S.R.L." />
+                      <input id="prov_name" name="prov_name" type="text" required value={formData.business_name} onChange={(e) => setFormData({ ...formData, business_name: e.target.value, name: e.target.value })} className="w-full border rounded p-2" />
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <label className="block font-semibold mb-1">Tipo Proveedor</label>
-                      <input id="prov_type" name="prov_type" type="text" value={formData.provider_type} onChange={(e) => setFormData({ ...formData, provider_type: e.target.value })} className="w-full border rounded p-2" placeholder="Leche Cruda / Insumos" />
+                      <input id="prov_type" name="prov_type" type="text" value={formData.provider_type} onChange={(e) => setFormData({ ...formData, provider_type: e.target.value })} className="w-full border rounded p-2" />
                     </div>
                     <div>
                       <label className="block font-semibold mb-1">Ciudad</label>
-                      <input id="prov_city" name="prov_city" type="text" value={formData.city} onChange={(e) => setFormData({ ...formData, city: e.target.value })} className="w-full border rounded p-2" placeholder="Cochabamba" />
+                      <input id="prov_city" name="prov_city" type="text" value={formData.city} onChange={(e) => setFormData({ ...formData, city: e.target.value })} className="w-full border rounded p-2" />
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
@@ -1130,7 +1687,7 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
         </div>
       )}
 
-      {/* MODAL DE PREVISUALIZACIÓN DE CSV */}
+      {/* MODAL CSV PREVIEW */}
       {showCsvModal && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex justify-center items-center z-50 p-4">
           <div className="bg-white rounded-lg shadow-xl w-full max-w-3xl p-6 relative max-h-[90vh] overflow-y-auto">
