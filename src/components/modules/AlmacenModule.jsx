@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { logSystemAudit } from '../../utils/auditLogger';
 import { supabase } from '../../config/supabase';
 import { 
   Boxes, PackageCheck, Contact2, Plus, Minus, Search, AlertCircle, 
@@ -43,6 +44,7 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
   const [showCsvModal, setShowCsvModal] = useState(false);
   const [csvPreviewData, setCsvPreviewData] = useState([]);
   const [csvTargetType, setCsvTargetType] = useState('');
+  const [isImportingCsv, setIsImportingCsv] = useState(false);
 
   useEffect(() => {
     setActiveSubView(getSubViewFromTab(subTab));
@@ -580,78 +582,160 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
   };
 
   const confirmCsvImport = async () => {
+    if (isImportingCsv) return;
     try {
+      setIsImportingCsv(true);
       setErrorMsg(null);
       setSuccessMsg(null);
 
       if (csvTargetType === 'insumos') {
+        const { data: existingList } = await supabase
+          .from('raw_materials')
+          .select('id, name, stock, unit, unit_price');
+
         for (const row of csvPreviewData) {
+          const cleanName = (row.name || 'Sin nombre').trim();
           const qty = parseFloat(row.stock || 0);
           const price = parseFloat(row.unit_price || 0);
-          const { data: inserted } = await supabase.from('raw_materials').insert([{
-            name: row.name || 'Sin nombre',
-            category: row.category || 'materia prima',
-            stock: qty,
-            unit: row.unit || 'unidades',
-            min_stock: parseFloat(row.min_stock || 10),
-            unit_price: price,
-            purchase_date: row.purchase_date || null,
-            expiry_date: row.expiry_date || null
-          }]).select().single();
+          const lotCode = (row.lot_number || `LOTE-CSV-${Math.floor(100 + Math.random() * 900)}`).trim();
 
-          if (inserted && qty > 0) {
-            await supabase.from('raw_material_lots').insert([{
-              raw_material_id: inserted.id,
-              lot_code: row.lot_number || 'LOTE-CSV',
-              quantity: qty,
+          const existing = (existingList || []).find(
+            (item) => item.name.trim().toLowerCase() === cleanName.toLowerCase()
+          );
+
+          let targetId = existing?.id;
+
+          if (existing) {
+            const updatedStock = parseFloat(existing.stock || 0) + qty;
+            const updatePayload = { stock: updatedStock };
+            if (price > 0) updatePayload.unit_price = price;
+            if (row.expiry_date) updatePayload.expiry_date = row.expiry_date;
+
+            await supabase.from('raw_materials').update(updatePayload).eq('id', existing.id);
+            existing.stock = updatedStock;
+          } else {
+            const { data: inserted } = await supabase.from('raw_materials').insert([{
+              name: cleanName,
+              category: row.category || 'materia prima',
+              stock: qty,
+              unit: row.unit || 'unidades',
+              min_stock: parseFloat(row.min_stock || 10),
               unit_price: price,
               purchase_date: row.purchase_date || null,
               expiry_date: row.expiry_date || null
+            }]).select().single();
+
+            targetId = inserted?.id;
+            if (inserted && existingList) existingList.push(inserted);
+          }
+
+          if (targetId && qty > 0) {
+            await supabase.from('raw_material_lots').insert([{
+              raw_material_id: targetId,
+              lot_code: lotCode,
+              quantity: qty,
+              unit_price: price,
+              purchase_date: row.purchase_date || new Date().toISOString().split('T')[0],
+              expiry_date: row.expiry_date || null
             }]);
+
             await supabase.from('inventory_movements').insert([{
               movement_type: 'INGRESO',
               document_number: 'CSV-IMPORT',
-              raw_material_id: inserted.id,
-              lot_number: row.lot_number || 'LOTE-CSV',
+              raw_material_id: targetId,
+              lot_number: lotCode,
               quantity: qty,
-              unit: row.unit || 'unidades',
+              unit: existing?.unit || row.unit || 'unidades',
               unit_price: price,
               total_price: qty * price,
-              notes: 'Importación masiva vía CSV',
+              notes: existing ? 'Ingreso de lote adicional vía CSV' : 'Alta inicial vía CSV',
               user_email: userEmail || 'sistema'
             }]);
           }
         }
       } else if (csvTargetType === 'productos') {
+        const { data: existingProds } = await supabase
+          .from('finished_products')
+          .select('id, name, stock, unit, price');
+
         for (const row of csvPreviewData) {
+          const cleanName = (row.name || 'Producto').trim();
           const qty = parseFloat(row.stock || 0);
           const price = parseFloat(row.price || 0);
-          const { data: inserted } = await supabase.from('finished_products').insert([{
-            name: row.name || 'Producto',
-            description: row.description || '',
-            stock: qty,
-            unit: row.unit || 'unidades',
-            price: price,
-            expiry_date: row.expiry_date || null
-          }]).select().single();
+          const lotCode = (row.lot_number || `LPROD-CSV-${Math.floor(100 + Math.random() * 900)}`).trim();
 
-          if (inserted && qty > 0) {
+          const existing = (existingProds || []).find(
+            (p) => p.name.trim().toLowerCase() === cleanName.toLowerCase()
+          );
+
+          let targetId = existing?.id;
+
+          if (existing) {
+            const updatedStock = parseFloat(existing.stock || 0) + qty;
+            const updatePayload = { stock: updatedStock };
+            if (price > 0) updatePayload.price = price;
+            if (row.expiry_date) updatePayload.expiry_date = row.expiry_date;
+
+            await supabase.from('finished_products').update(updatePayload).eq('id', existing.id);
+            existing.stock = updatedStock;
+          } else {
+            const { data: inserted } = await supabase.from('finished_products').insert([{
+              name: cleanName,
+              description: row.description || '',
+              stock: qty,
+              unit: row.unit || 'unidades',
+              price: price,
+              expiry_date: row.expiry_date || null
+            }]).select().single();
+
+            targetId = inserted?.id;
+            if (inserted && existingProds) existingProds.push(inserted);
+          }
+
+          if (targetId && qty > 0) {
             await supabase.from('finished_product_lots').insert([{
-              finished_product_id: inserted.id,
-              lot_code: row.lot_number || 'LPROD-CSV',
+              finished_product_id: targetId,
+              lot_code: lotCode,
               quantity: qty,
               unit_price: price,
               expiry_date: row.expiry_date || null,
               status: 'Disponible'
             }]);
+
+            await supabase.from('finished_products_movements').insert([{
+              movement_type: 'INGRESO_PRODUCCION',
+              finished_product_id: targetId,
+              lot_number: lotCode,
+              quantity: qty,
+              unit: existing?.unit || row.unit || 'unidades',
+              unit_price: price,
+              total_price: qty * price,
+              destination: 'Importación CSV',
+              status: 'Disponible',
+              notes: existing ? 'Ingreso de lote adicional vía CSV' : 'Alta inicial vía CSV',
+              user_email: userEmail || 'sistema'
+            }]);
           }
         }
       } else if (csvTargetType === 'proveedores') {
+        const { data: existingSup } = await supabase
+          .from('suppliers')
+          .select('id, code, name, business_name');
+
         for (const row of csvPreviewData) {
-          await supabase.from('suppliers').insert([{
-            code: row.code || 'PROV-00',
-            name: row.name || 'Empresa',
-            business_name: row.business_name || row.name || 'Empresa S.R.L.',
+          const cleanCode = (row.code || '').trim();
+          const cleanBusiness = (row.business_name || row.name || 'Empresa S.R.L.').trim();
+
+          const existing = (existingSup || []).find(
+            (s) =>
+              (cleanCode && (s.code || '').trim().toLowerCase() === cleanCode.toLowerCase()) ||
+              (s.business_name || s.name || '').trim().toLowerCase() === cleanBusiness.toLowerCase()
+          );
+
+          const payload = {
+            code: cleanCode || existing?.code || 'PROV-00',
+            name: (row.name || cleanBusiness).trim(),
+            business_name: cleanBusiness,
             provider_type: row.provider_type || 'Insumos',
             city: row.city || 'Cochabamba',
             phone: row.phone || '',
@@ -659,17 +743,38 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
             contact_person: row.contact_person || '',
             rating: row.rating || 'Bueno',
             senasag_status: row.senasag_status || 'Vigente'
-          }]);
+          };
+
+          if (existing) {
+            await supabase.from('suppliers').update(payload).eq('id', existing.id);
+          } else {
+            const { data: inserted } = await supabase.from('suppliers').insert([payload]).select().single();
+            if (inserted && existingSup) existingSup.push(inserted);
+          }
         }
       }
 
-      setSuccessMsg('¡Importación masiva completada con éxito!');
+      await logSystemAudit({
+        userEmail: userEmail || 'sistema',
+        role: 'ALMACEN',
+        module: 'ALMACEN_CSV',
+        action: 'IMPORTAR_CSV',
+        summary: `Importó CSV (${csvTargetType}) con ${csvPreviewData.length} fila(s)`,
+        metadata: { target: csvTargetType, rowsCount: csvPreviewData.length }
+      });
+
+
+
+
+      setSuccessMsg('¡Importación masiva consolidada con éxito (sin duplicados)!');
       setShowCsvModal(false);
       setCsvPreviewData([]);
       fetchSubViewData();
     } catch (err) {
       console.error('Error importando CSV:', err);
       setErrorMsg('Ocurrió un error al procesar la importación masiva.');
+    } finally {
+      setIsImportingCsv(false);
     }
   };
 
@@ -1722,17 +1827,19 @@ export default function AlmacenModule({ subTab = 'almacen_insumos' }) {
             <div className="flex justify-end space-x-2">
               <button
                 type="button"
+                disabled={isImportingCsv}
                 onClick={() => { setShowCsvModal(false); setCsvPreviewData([]); }}
-                className="px-4 py-2 border rounded text-xs text-gray-600 hover:bg-gray-50 cursor-pointer"
+                className="px-4 py-2 border rounded text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-50 cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="button"
+                disabled={isImportingCsv}
                 onClick={confirmCsvImport}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-semibold cursor-pointer shadow"
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded text-xs font-semibold cursor-pointer shadow"
               >
-                Confirmar e Importar a Base de Datos
+                {isImportingCsv ? 'Importando, por favor espere...' : 'Confirmar e Importar a Base de Datos'}
               </button>
             </div>
           </div>
