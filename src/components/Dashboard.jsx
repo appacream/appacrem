@@ -22,12 +22,14 @@ import {
   ShoppingBag,
   Store,
   Tag,
-  ClipboardCheck
+  ClipboardCheck,
+  Menu
 } from 'lucide-react';
 
 export default function Dashboard({ session }) {
   const [profile, setProfile] = useState(null);
   const [activeTab, setActiveTab] = useState('dashboard');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const [stats, setStats] = useState({
@@ -101,7 +103,7 @@ export default function Dashboard({ session }) {
 
   if (loading) {
     return (
-      <div className="flex h-screen items-center justify-center bg-gray-100 text-slate-600 font-semibold">
+      <div className="flex h-screen items-center justify-center bg-gray-100 text-slate-600 font-semibold px-4 text-center">
         Cargando sistema...
       </div>
     );
@@ -194,61 +196,76 @@ export default function Dashboard({ session }) {
       : activeTab.replace('almacen_', 'Almacén: ').replace('_', ' ');
 
   return (
-    <div className="flex min-h-screen bg-gray-100">
+    <div className="flex min-h-screen w-full overflow-x-hidden bg-gray-100">
       <Sidebar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
         userRole={profile?.roles?.name}
+        mobileOpen={mobileMenuOpen}
+        setMobileOpen={setMobileMenuOpen}
       />
 
-      <main className="flex-1 flex flex-col">
-        <header className="bg-white shadow-sm border-b border-gray-200 px-8 py-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-          <div>
-            <h1 className="text-xl font-bold text-gray-800 capitalize">
+      <main className="flex-1 min-w-0 flex flex-col">
+        <header className="bg-white shadow-sm border-b border-gray-200 px-4 py-3 md:px-8 md:py-4 flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-3">
+          <div className="flex items-center space-x-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="md:hidden p-2 rounded-lg border border-gray-300 bg-gray-50 text-gray-800 hover:bg-gray-100 cursor-pointer shrink-0"
+              aria-label="Abrir menú"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <h1 className="text-lg md:text-xl font-bold text-gray-800 capitalize truncate">
               Pestaña: {headerTitle}
             </h1>
           </div>
 
-          <div className="flex items-center space-x-3">
-            <div className="text-right">
-              <p className="text-sm font-semibold text-gray-800">
+          <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 sm:gap-3">
+            <div className="text-left sm:text-right min-w-0">
+              <p className="text-xs sm:text-sm font-semibold text-gray-800 truncate">
                 {profile?.first_name} {profile?.last_name}
               </p>
-              <span className="text-xs font-bold uppercase bg-blue-100 text-blue-700 px-2 py-0.5 rounded">
+              <span className="inline-block text-[10px] sm:text-xs font-bold uppercase bg-blue-100 text-blue-700 px-2 py-0.5 rounded">
                 {profile?.roles?.name || 'Sin rol'}
               </span>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('configuracion')}
-              className={`inline-flex items-center space-x-1.5 text-sm px-3 py-2 rounded border transition cursor-pointer font-medium ${
-                activeTab === 'configuracion'
-                  ? 'bg-slate-800 text-white border-slate-800'
-                  : 'bg-white hover:bg-gray-50 text-gray-700 border-gray-300'
-              }`}
-              title="Configuración de cuenta y contraseña"
-            >
-              <Settings className="w-4 h-4" />
-              <span>Configuración</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab('configuracion')}
+                className={`inline-flex items-center space-x-1.5 text-xs sm:text-sm px-2.5 sm:px-3 py-2 rounded border transition cursor-pointer font-medium ${
+                  activeTab === 'configuracion'
+                    ? 'bg-slate-800 text-white border-slate-800'
+                    : 'bg-white hover:bg-gray-50 text-gray-700 border-gray-300'
+                }`}
+                title="Configuración de cuenta y contraseña"
+              >
+                <Settings className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">Configuración</span>
+              </button>
 
-            <button
-              onClick={handleLogout}
-              className="bg-red-500 hover:bg-red-600 text-white text-sm px-4 py-2 rounded transition cursor-pointer font-medium"
-            >
-              Cerrar Sesión
-            </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="bg-red-500 hover:bg-red-600 text-white text-xs sm:text-sm px-3 sm:px-4 py-2 rounded transition cursor-pointer font-medium whitespace-nowrap"
+              >
+                Cerrar Sesión
+              </button>
+            </div>
           </div>
         </header>
 
-        <section className="p-8 flex-1">
+        <section className="p-4 sm:p-6 md:p-8 flex-1 min-w-0">
           {activeTab === 'dashboard' && (
-            <div className="space-y-6">
-              <div className="bg-white rounded-lg shadow p-6 border border-gray-200 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-                <div>
-                  <h2 className="text-lg font-bold text-gray-800">Panel General APPACREAM</h2>
-                  <p className="text-xs text-gray-500 mt-0.5">
+            <div className="space-y-5 md:space-y-6">
+              <div className="bg-white rounded-lg shadow p-4 sm:p-6 border border-gray-200 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+                <div className="min-w-0 max-w-full">
+                  <h2 className="text-base sm:text-lg font-bold text-gray-800">
+                    Panel General APPACREAM
+                  </h2>
+                  <p className="text-xs text-gray-500 mt-0.5 break-all sm:break-normal">
                     Sesión activa: <strong>{profile?.email || session?.user?.email}</strong> · Rol:{' '}
                     <strong>{profile?.roles?.name || 'Sin rol'}</strong>
                   </p>
@@ -258,15 +275,15 @@ export default function Dashboard({ session }) {
                   <button
                     type="button"
                     onClick={() => setActiveTab('almacen_insumos')}
-                    className="inline-flex items-center space-x-2 bg-amber-50 border border-amber-200 text-amber-800 px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer hover:bg-amber-100"
+                    className="inline-flex items-center space-x-2 bg-amber-50 border border-amber-200 text-amber-800 px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer hover:bg-amber-100 shrink-0"
                   >
-                    <AlertTriangle className="w-4 h-4 text-amber-600" />
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                     <span>{stats.lowStockCount} insumo(s) en stock mínimo o agotado</span>
                   </button>
                 )}
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {quickCards.map((card) => {
                   const Icon = card.icon;
                   return (
@@ -274,14 +291,14 @@ export default function Dashboard({ session }) {
                       key={card.tab}
                       type="button"
                       onClick={() => setActiveTab(card.tab)}
-                      className="text-left bg-white rounded-lg shadow-sm hover:shadow border border-gray-200 p-5 transition cursor-pointer flex flex-col justify-between group"
+                      className="text-left bg-white rounded-lg shadow-sm hover:shadow border border-gray-200 p-4 sm:p-5 transition cursor-pointer flex flex-col justify-between group min-w-0"
                     >
                       <div>
                         <div className="flex items-center justify-between mb-3">
                           <span className={`p-2.5 rounded-lg ${card.accent}`}>
                             <Icon className="w-5 h-5" />
                           </span>
-                          <ArrowRight className="w-4 h-4 text-gray-400 group-hover:text-blue-600 transition" />
+                          <ArrowRight className="w-4 h-4 text-gray-400 group-hover:text-blue-600 transition shrink-0" />
                         </div>
                         <h3 className="text-sm font-bold text-gray-800">{card.title}</h3>
                         <p className="text-xs text-gray-500 mt-1">{card.desc}</p>

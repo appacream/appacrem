@@ -13,7 +13,8 @@ import {
   ShoppingBag,
   Store,
   Tag,
-  ClipboardCheck
+  ClipboardCheck,
+  X
 } from 'lucide-react';
 
 const ICON_MAP = {
@@ -58,7 +59,13 @@ function formatModuleLabel(modKey) {
   return modKey.replace('almacen_', 'Almacén: ').replace('_', ' ');
 }
 
-export default function Sidebar({ activeTab, setActiveTab, userRole }) {
+export default function Sidebar({
+  activeTab,
+  setActiveTab,
+  userRole,
+  mobileOpen = false,
+  setMobileOpen = () => {}
+}) {
   const [modules, setModules] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -126,45 +133,73 @@ export default function Sidebar({ activeTab, setActiveTab, userRole }) {
     }
   }, [userRole]);
 
+  const handleSelectTab = (modKey) => {
+    setActiveTab(modKey);
+    setMobileOpen(false);
+  };
+
   return (
-    <aside className="w-64 bg-slate-900 text-white min-h-screen p-4 flex flex-col justify-between shadow-lg">
-      <div>
-        <div className="mb-8 p-2 text-center border-b border-slate-700">
-          <h2 className="text-xl font-extrabold tracking-wider text-blue-400">APPACREAM</h2>
-          <p className="text-xs text-slate-400">Sistema Lácteo Integral</p>
+    <>
+      {mobileOpen && (
+        <div
+          onClick={() => setMobileOpen(false)}
+          className="fixed inset-0 bg-slate-950/60 z-30 md:hidden"
+          aria-hidden="true"
+        />
+      )}
+
+      <aside
+        className={`fixed md:static inset-y-0 left-0 z-40 w-64 shrink-0 bg-slate-900 text-white min-h-screen p-4 flex flex-col justify-between shadow-lg transform transition-transform duration-200 ease-out ${
+          mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
+        }`}
+      >
+        <div>
+          <div className="mb-6 p-2 text-center border-b border-slate-700 relative">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(false)}
+              className="md:hidden absolute right-1 top-1 p-1.5 text-slate-400 hover:text-white rounded cursor-pointer"
+              aria-label="Cerrar menú"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <h2 className="text-xl font-extrabold tracking-wider text-blue-400">APPACREAM</h2>
+            <p className="text-xs text-slate-400">Sistema Lácteo Integral</p>
+          </div>
+
+          <nav className="space-y-1">
+            {loading ? (
+              <p className="text-xs text-slate-500 p-2">Cargando menú...</p>
+            ) : (
+              modules.map((mod) => {
+                const modKey = String(mod.name || '').toLowerCase();
+                const IconComponent = ICON_MAP[modKey] || LayoutDashboard;
+                const isActive = activeTab === modKey;
+
+                return (
+                  <button
+                    key={mod.id || modKey}
+                    type="button"
+                    onClick={() => handleSelectTab(modKey)}
+                    className={`w-full flex items-center space-x-3 px-4 py-2.5 rounded-lg text-sm font-medium transition duration-150 cursor-pointer ${
+                      isActive
+                        ? 'bg-blue-600 text-white shadow'
+                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    <IconComponent className="w-5 h-5 text-blue-400 shrink-0" />
+                    <span className="capitalize text-left truncate">{formatModuleLabel(modKey)}</span>
+                  </button>
+                );
+              })
+            )}
+          </nav>
         </div>
 
-        <nav className="space-y-1">
-          {loading ? (
-            <p className="text-xs text-slate-500 p-2">Cargando menú...</p>
-          ) : (
-            modules.map((mod) => {
-              const modKey = String(mod.name || '').toLowerCase();
-              const IconComponent = ICON_MAP[modKey] || LayoutDashboard;
-              const isActive = activeTab === modKey;
-
-              return (
-                <button
-                  key={mod.id || modKey}
-                  onClick={() => setActiveTab(modKey)}
-                  className={`w-full flex items-center space-x-3 px-4 py-3 rounded-lg text-sm font-medium transition duration-150 cursor-pointer ${
-                    isActive
-                      ? 'bg-blue-600 text-white shadow'
-                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                  }`}
-                >
-                  <IconComponent className="w-5 h-5 text-blue-400 flex-shrink-0" />
-                  <span className="capitalize text-left truncate">{formatModuleLabel(modKey)}</span>
-                </button>
-              );
-            })
-          )}
-        </nav>
-      </div>
-
-      <div className="text-xs text-slate-500 text-center py-2 border-t border-slate-800">
-        Versión 1.0.0
-      </div>
-    </aside>
+        <div className="text-xs text-slate-500 text-center py-2 border-t border-slate-800 mt-4">
+          Versión 1.0.0
+        </div>
+      </aside>
+    </>
   );
 }
